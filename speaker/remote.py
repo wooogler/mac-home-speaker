@@ -76,6 +76,9 @@ class UserError(Exception):
 # ---------------------------------------------------------------- 도우미
 
 
+ADDRESS_CHECK_SECONDS = 30  # 공유기 재시작 등으로 IP 가 바뀌었는지 확인하는 간격
+
+
 def lan_ip() -> str:
     """기본 경로의 LAN IP (패킷은 실제로 보내지 않는다)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -594,33 +597,70 @@ class RemoteServer:
         self._thread: threading.Thread | None = None
         self._ssl_ctx: ssl.SSLContext | None = None
         self.ca_der: Path = self.cert_dir / "ca.der"
+        self._stop = threading.Event()
 
+    # 주소는 맥의 이름(…local)을 쓴다: 공유기를 다시 켜 IP 가 바뀌어도 그대로 이 맥을 찾아간다 (Bonjour).
+    # 숫자 IP 주소는 이름을 못 찾는 기기(일부 안드로이드)를 위한 예비.
     @property
     def url(self) -> str:
+        return f"https://{self.hostname}:{self.port}/?t={self.token}"
+
+    @property
+    def ip_url(self) -> str:
         return f"https://{self.ip}:{self.port}/?t={self.token}"
 
     @property
     def cert_url(self) -> str:
-        return f"https://{self.ip}:{self.port}/cert?t={self.token}"
+        return f"https://{self.hostname}:{self.port}/cert?t={self.token}"
 
-    def start(self) -> None:
-        if self._httpd is not None:
-            return
+    def _load_ssl(self) -> None:
         chain, key, self.ca_der = ensure_certs(self.cert_dir, self.ip, self.hostname)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(str(chain), str(key))
-        self._ssl_ctx = ctx
+        self._ssl_ctx = ctx  # 새 연결부터 이 인증서를 쓴다
+
+    def refresh_address(self) -> bool:
+        """IP 나 맥 이름이 바뀌었으면 서버 인증서를 새로 만들어 바꿔 끼운다. 바뀌었으면 True."""
+        ip, hostname = lan_ip(), local_hostname()
+        if ip == "127.0.0.1" or (ip, hostname) == (self.ip, self.hostname):
+            return False  # 네트워크가 잠깐 끊긴 동안이면 그대로 둔다
+        old = self.ip
+        self.ip, self.hostname = ip, hostname
+        try:
+            self._load_ssl()
+        except Exception:
+            log.exception("주소가 바뀌어 인증서를 새로 만들다 실패했습니다")
+            return False
+        log.info("이 맥의 IP 가 바뀌었습니다 (%s → %s). 리모컨 주소 %s 는 그대로 쓰면 됩니다.",
+                 old, ip, f"https://{hostname}:{self.port}")
+        return True
+
+    def _watch_address(self) -> None:
+        while not self._stop.wait(ADDRESS_CHECK_SECONDS):
+            try:
+                self.refresh_address()
+            except Exception:
+                log.debug("주소 확인 실패", exc_info=True)
+
+    def start(self) -> None:
+        if self._httpd is not None:
+            return
+        self._load_ssl()
         httpd = _Server(("0.0.0.0", self.port), _RequestHandler)
         httpd.remote = self
         self.port = httpd.server_address[1]  # port=0 이면 실제 포트
         self._httpd = httpd
         self._thread = threading.Thread(target=httpd.serve_forever, name="remote-http", daemon=True)
         self._thread.start()
+        self._stop.clear()
+        threading.Thread(target=self._watch_address, name="remote-address", daemon=True).start()
         # 토큰이 든 주소는 시작할 때 이 한 줄만 남긴다
-        log.info("휴대폰 리모컨: %s  (처음이면 인증서 설치: %s)", self.url, self.cert_url)
+        log.info("휴대폰 리모컨: %s  (이름을 못 찾는 휴대폰은 %s, 처음이면 인증서 설치: %s)",
+                 self.url, self.ip_url, self.cert_url)
 
     def stop(self) -> None:
+        self._stop.set()
         httpd, self._httpd = self._httpd, None
         if httpd is None:
             return

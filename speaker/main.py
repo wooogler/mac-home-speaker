@@ -229,7 +229,7 @@ class Assistant:
 
                 self.remote = RemoteServer(self, port=self.cfg.remote_port)
                 self.remote.start()
-                log.info("휴대폰 원격 조작 주소 (같은 Wi-Fi 에서): %s", self.remote.url)
+                log.info("휴대폰 원격 조작 주소 (같은 Wi-Fi 에서): %s  (예비: %s)", self.remote.url, self.remote.ip_url)
             except Exception:
                 log.exception("휴대폰 원격 조작 서버를 켜지 못했습니다 (스피커는 계속 동작)")
         names = [f"'{x}'" for x in phrases] + ([f"'{self.cfg.wake_word}'"] if self.cfg.wake_word.lower() != "off" else [])
