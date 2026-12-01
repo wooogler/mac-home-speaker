@@ -504,6 +504,17 @@ class Assistant:
             "date": dt.datetime.fromtimestamp(e.fires_at).strftime("%Y-%m-%d"),
         } for e in self.scheduler.upcoming()]
 
+    def remote_alarm_times(self) -> list[str]:
+        """알람 추가 화면의 시각 선택지: 최근에 맞춘 시각, 그다음 지금 맞춰 둔 알람 시각 (최대 4개)."""
+        import datetime as dt
+        from .tools import recent_alarm_times
+
+        times = recent_alarm_times(self.cfg)
+        for e in self.scheduler.upcoming():
+            if e.kind == "alarm":
+                times.append(e.hhmm or dt.datetime.fromtimestamp(e.fires_at).strftime("%H:%M"))
+        return list(dict.fromkeys(times))[:4]
+
     def remote_schedule_add(self, data: dict) -> dict:
         kind = data.get("kind")
         pick = lambda *keys: {k: data[k] for k in keys if data.get(k) not in (None, "")}  # noqa: E731

@@ -464,6 +464,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send(200, body, "application/json; charset=utf-8", cookie)
             elif path == "/api/schedule":
                 self._direct("remote_schedule", wrap="items")
+            elif path == "/api/alarm_times":
+                self._direct("remote_alarm_times", wrap="times")
             elif path == "/api/settings":
                 self._direct("remote_settings", wrap="settings")
             elif path == "/cert":
@@ -1195,7 +1197,7 @@ nav.tabbar button.on{color:var(--accent)}
     <form id="schedForm" autocomplete="off">
       <div data-for="alarm">
         <label class="fld"><span>시각</span><input type="time" id="aTime"></label>
-        <div class="chips" style="margin-top:8px" data-preset="aTime"><button type="button" class="chip" data-v="06:30">오전 6:30</button><button type="button" class="chip" data-v="07:00">오전 7:00</button><button type="button" class="chip" data-v="07:30">오전 7:30</button><button type="button" class="chip" data-v="08:00">오전 8:00</button></div>
+        <div class="chips" style="margin-top:8px" data-preset="aTime" id="aTimeChips"></div>
         <div class="f2">
           <label class="fld"><span>반복</span><select id="aRepeat"><option value="none">한 번</option><option value="daily">매일</option><option value="weekdays">평일</option><option value="weekends">주말</option></select></label>
           <label class="fld"><span>날짜 (한 번일 때)</span><input type="date" id="aDate"></label>
@@ -1689,15 +1691,35 @@ function openEdit(it){
   $("aDate").min=$("rDate").min=ymd(new Date());
   setKind(it.kind);syncPresets();
   document.body.classList.add("sheet-open");
+  loadAlarmTimes();
 }
 function setRMode(m){rMode=m;setSeg("rModeSeg",m);$("rAt").hidden=m!=="at";$("rIn").hidden=m!=="in"}
+/* 알람 시각 선택지: 최근에 맞춘 시각(↺ 표시)을 앞에, 기본 시각으로 채운다 */
+const DEFAULT_ALARM_TIMES=["06:30","07:00","07:30","08:00"];
+let recentAlarmTimes=[];
+function fmtTime(v){const [h,m]=v.split(":").map(Number);return (h<12?"오전 ":"오후 ")+((h%12)||12)+":"+pad(m)}
+function renderAlarmTimes(){
+  const root=$("aTimeChips");root.innerHTML="";
+  const rec=recentAlarmTimes.slice(0,4);
+  rec.concat(DEFAULT_ALARM_TIMES.filter(t=>rec.indexOf(t)<0)).slice(0,6).forEach(t=>{
+    const b=el("button","chip",(rec.indexOf(t)>=0?"↺ ":"")+fmtTime(t));b.type="button";b.dataset.v=t;
+    if(rec.indexOf(t)>=0)b.title="최근에 맞춘 시각";
+    root.appendChild(b);
+  });
+  syncPresets();
+}
+function loadAlarmTimes(){
+  return api("GET","/api/alarm_times").then(j=>{if(j&&j.ok){recentAlarmTimes=(j.times||[]).filter(t=>/^[0-9]{2}:[0-9]{2}$/.test(t));renderAlarmTimes()}}).catch(()=>{});
+}
 function syncPresets(){$$("[data-preset]").forEach(c=>{const v=$(c.dataset.preset).value;$$(".chip",c).forEach(b=>b.classList.toggle("on",b.dataset.v===v))})}
 $$("#kindSeg button").forEach(b=>b.addEventListener("click",()=>setKind(b.dataset.v)));
 $$("#rModeSeg button").forEach(b=>b.addEventListener("click",()=>setRMode(b.dataset.v)));
 $$("[data-preset]").forEach(c=>{
-  $$(".chip",c).forEach(b=>b.addEventListener("click",()=>{$(c.dataset.preset).value=b.dataset.v;syncPresets()}));
+  c.addEventListener("click",ev=>{const b=ev.target.closest(".chip");if(!b||!c.contains(b))return;$(c.dataset.preset).value=b.dataset.v;syncPresets()});
   $(c.dataset.preset).addEventListener("input",syncPresets);
 });
+renderAlarmTimes();
+loadAlarmTimes();
 $("aMusic").addEventListener("change",()=>{$("aMusicTextWrap").hidden=$("aMusic").value!=="custom"});
 $("aRepeat").addEventListener("change",()=>{$("aDate").disabled=$("aRepeat").value!=="none"});
 $("rRepeat").addEventListener("change",()=>{$("rDate").disabled=$("rRepeat").value!=="none"});
@@ -1707,11 +1729,12 @@ function openSheet(k){
   const nextHour=new Date(now.getTime()+60*60000);nextHour.setMinutes(0);
   if(now.getHours()>=12||now.getHours()<4){nextHour.setHours(7,0)}  /* 오후·밤이면 다음 날 아침 7시 */
   const half=new Date(now.getTime()+30*60000);half.setMinutes(half.getMinutes()<30?30:60,0,0);
-  if(!$("aTime").value)$("aTime").value=hhmm(nextHour);
+  if(!$("aTime").value)$("aTime").value=recentAlarmTimes[0]||hhmm(nextHour);  /* 가장 최근에 맞춘 시각으로 시작 */
   if(!$("rTime").value)$("rTime").value=hhmm(half);
   $("aDate").min=$("rDate").min=ymd(now);
   setKind(k||kind);syncPresets();
   document.body.classList.add("sheet-open");
+  loadAlarmTimes();
 }
 function closeSheet(){document.body.classList.remove("sheet-open");document.activeElement&&document.activeElement.blur()}
 $("hdr-add").addEventListener("click",()=>openSheet());
@@ -1943,6 +1966,9 @@ def _selftest() -> int:
         def remote_schedule(self) -> list[dict]:
             return list(self.events)
 
+        def remote_alarm_times(self) -> list[str]:
+            return ["06:45", "07:00"]
+
         def remote_schedule_add(self, data: dict) -> dict:
             self.added.append(data)
             if data.get("kind") == "alarm" and not data.get("time"):
@@ -2115,7 +2141,7 @@ def _selftest() -> int:
                 return st, {"raw": body.decode(errors="replace")}
 
         for path, method, obj in [
-            ("/api/schedule", None, None), ("/api/settings", None, None),
+            ("/api/schedule", None, None), ("/api/settings", None, None), ("/api/alarm_times", None, None),
             ("/api/schedule", "POST", {"kind": "timer", "minutes": 1}),
             ("/api/schedule/delete", "POST", {"id": "e1"}), ("/api/schedule/e1", "DELETE", None),
             ("/api/schedule/update", "POST", {"id": "e1", "enabled": False}),
@@ -2127,6 +2153,8 @@ def _selftest() -> int:
 
         st, j = jreq("/api/schedule")
         check("GET /api/schedule (empty)", st == 200 and j == {"ok": True, "items": []}, str(j))
+        st, j = jreq("/api/alarm_times")
+        check("GET /api/alarm_times", st == 200 and j == {"ok": True, "times": ["06:45", "07:00"]}, str(j))
         alarm = {"kind": "alarm", "time": "07:00", "date": "2026-11-16", "repeat": "weekdays", "label": "출근", "music": "liked", "briefing": True}
         st, j = jreq("/api/schedule", alarm)
         check("POST /api/schedule alarm", st == 200 and j["ok"] and "알람" in j["message"] and stub.added[-1] == alarm, str(j))

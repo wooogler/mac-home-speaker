@@ -371,6 +371,22 @@ def save_state(cfg: Config, **values: Any) -> None:
     tmp.replace(path)
 
 
+RECENT_ALARM_TIMES = 6  # 리모컨 알람 시각 선택지로 보여 줄 최근 시각 수 (state.json)
+
+
+def recent_alarm_times(cfg: Config) -> list[str]:
+    """최근에 맞춘 알람 시각 ["07:00", …] (최근 것 먼저)."""
+    times = load_state(cfg).get("alarm_recent_times") or []
+    return [t for t in times if isinstance(t, str) and re.fullmatch(r"\d{2}:\d{2}", t)][:RECENT_ALARM_TIMES]
+
+
+def remember_alarm_time(cfg: Config, hhmm: str) -> None:
+    try:
+        save_state(cfg, alarm_recent_times=([hhmm] + [t for t in recent_alarm_times(cfg) if t != hhmm])[:RECENT_ALARM_TIMES])
+    except OSError:
+        log.warning("최근 알람 시각을 저장하지 못했습니다", exc_info=True)
+
+
 def location_text(cfg: Config) -> str | None:
     parts = [x for x in (cfg.location_city, cfg.location_region, cfg.location_country) if x]
     return ", ".join(parts) if parts else None
@@ -738,6 +754,7 @@ class ToolBox:
             raise ToolError(str(exc)) from exc
         e = self.scheduler.add(Event(kind="alarm", fires_at=fires_at, label=label or "", repeat=repeat,
                                      hhmm=hhmm, music=music, briefing=briefing))
+        remember_alarm_time(self.cfg, hhmm)
         extra = []
         if music:
             extra.append("음악으로 깨움")
