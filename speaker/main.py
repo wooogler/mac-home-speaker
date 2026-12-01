@@ -501,6 +501,9 @@ class Assistant:
             "repeat": e.repeat, "repeat_name": REPEAT_NAMES.get(e.repeat, ""),
             "music": e.music, "briefing": e.briefing, "description": e.describe(now),
             "enabled": e.enabled, "time": dt.datetime.fromtimestamp(e.fires_at).strftime("%H:%M"),
+            "skip_once": e.skip_once,
+            "next_at": dt.datetime.fromtimestamp(e.ring_at()).isoformat(timespec="minutes"),
+            "next_text": type(e)(kind=e.kind, fires_at=e.ring_at()).when_text(now),
             "date": dt.datetime.fromtimestamp(e.fires_at).strftime("%Y-%m-%d"),
         } for e in self.scheduler.upcoming()]
 
@@ -546,6 +549,14 @@ class Assistant:
         if set(data) <= {"enabled", "id"}:
             e = self.scheduler.set_enabled(event_id, bool(data.get("enabled")))
             return {"ok": True, "message": f"{'켰어요' if e.enabled else '껐어요'}: {e.describe()}"}
+        if set(data) <= {"skip_once", "id"}:
+            skip = bool(data.get("skip_once"))
+            e = self.scheduler.set_skip(event_id, skip)
+            if e is None:
+                return {"ok": False, "message": "반복 알람만 한 번 건너뛸 수 있어요."}
+            if skip:
+                return {"ok": True, "message": f"이번 한 번은 울리지 않아요. 다음은 {type(e)(kind=e.kind, fires_at=e.ring_at()).when_text()}에 울려요."}
+            return {"ok": True, "message": f"다시 울려요: {e.when_text()}"}
         data = {"kind": old.kind, **data}
         before = {e.id for e in self.scheduler.upcoming()}
         result = self.remote_schedule_add(data)

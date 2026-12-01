@@ -302,13 +302,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "cancel_schedule",
-        "description": "타이머·알람·리마인더·수면 타이머를 취소한다. kind 와 label(이름이나 내용 일부)로 고르고, 둘 다 비우면 전부 취소한다.",
+        "description": "타이머·알람·리마인더·수면 타이머를 취소한다(지운다). kind 와 label(이름이나 내용 일부)로 고르고, 둘 다 비우면 전부 취소한다. "
+                       "반복 알람은 반복 자체를 지운다: 사용자가 '오늘 알람 꺼 줘', '내일 알람만 꺼 줘'처럼 한 번만 끄려는 거면 skip_alarm 을 쓴다.",
         "eager_input_streaming": True,
         "input_schema": {
             "type": "object",
             "properties": {
                 "kind": {"type": "string", "enum": ["timer", "alarm", "reminder", "sleep"]},
                 "label": {"type": "string"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "skip_alarm",
+        "description": "반복 알람을 지우지 않고 다가오는 한 번만 울리지 않게 한다. 그다음 회차부터는 평소처럼 울린다. "
+                       "예: '일찍 일어났어, 오늘 알람 꺼 줘', '내일은 쉬는 날이라 알람 안 울려도 돼', '이번만 알람 끄고 반복은 그대로'. "
+                       "label 로 알람을 고르고(비우면 가장 먼저 울릴 반복 알람), undo=true 면 건너뛰기를 취소한다. "
+                       "결과에 나온 건너뛴 날짜와 다음에 울릴 때를 사용자에게 알려 준다.",
+        "eager_input_streaming": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string", "description": "알람 이름 일부 (여러 반복 알람 중 고를 때)"},
+                "undo": {"type": "boolean", "description": "true 면 건너뛰기를 취소해 이번에도 울리게 한다"},
             },
             "required": [],
         },
@@ -794,6 +811,30 @@ class ToolBox:
         if not cancelled:
             raise ToolError("취소할 예약을 찾지 못했습니다.")
         return "취소했습니다: " + ", ".join(e.describe() for e in cancelled)
+
+    def _tool_skip_alarm(self, label: str | None = None, undo: bool = False) -> str:
+        key = (label or "").replace(" ", "")
+        alarms = [e for e in self.scheduler.upcoming("alarm") if e.enabled]
+        if key:
+            alarms = [e for e in alarms if key in e.label.replace(" ", "") or (e.label and e.label.replace(" ", "") in key)]
+        repeating = [e for e in alarms if e.repeat != "none" and e.hhmm and e.skip_once == bool(undo)]
+        if not repeating:
+            if undo:
+                raise ToolError("건너뛰기로 해 둔 알람이 없습니다.")
+            done = [e for e in alarms if e.repeat != "none" and e.skip_once]
+            if done:
+                return f"이미 이번 한 번은 건너뛰기로 해 두었습니다: {done[0].describe()}"
+            if any(e.repeat == "none" for e in alarms):
+                raise ToolError("반복 알람이 아닙니다. 한 번만 울리는 알람은 cancel_schedule 로 지우면 됩니다.")
+            raise ToolError("건너뛸 반복 알람을 찾지 못했습니다.")
+        e = self.scheduler.set_skip(repeating[0].id, not undo)
+        if e is None:
+            raise ToolError("건너뛸 반복 알람을 찾지 못했습니다.")
+        if undo:
+            return f"건너뛰기를 취소했습니다. 다시 평소처럼 울립니다: {e.describe()}"
+        nxt = Event(kind="alarm", fires_at=e.ring_at())
+        return (f"{e.when_text()} 알람은 이번 한 번 울리지 않습니다. "
+                f"반복은 그대로라 다음에는 {nxt.when_text()}에 울립니다. ({e.describe()})")
 
     def _tool_list_schedule(self, kind: str | None = None) -> str:
         upcoming = self.scheduler.upcoming(kind)

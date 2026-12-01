@@ -35,7 +35,14 @@ class Event:
     music: str | None = None  # 알람: 틀 음악 (검색어, 또는 "liked" / "mix")
     briefing: bool = False  # 알람: 울린 뒤 날씨·뉴스 브리핑
     enabled: bool = True  # 꺼 둔 예약은 울리지 않는다 (반복 알람은 다음 회차로 넘어가며 남는다)
+    skip_once: bool = False  # 반복 알람: 다가오는 한 번(fires_at)만 건너뛰고 그다음부터 평소대로
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+
+    def ring_at(self) -> float:
+        """실제로 다음에 울릴 때. 이번 회차를 건너뛰면 그다음 회차."""
+        if self.skip_once and self.repeat != "none" and self.hhmm:
+            return next_occurrence(self.hhmm, self.repeat, self.fires_at + 1)
+        return self.fires_at
 
     def when_text(self, now: float | None = None) -> str:
         """말로 하기 좋은 시각 표현: '3분 20초 뒤', '오늘 오후 7시 30분', '내일 오전 7시', '11월 20일 오전 9시'."""
@@ -61,6 +68,9 @@ class Event:
             text = f"리마인더 '{self.message}'"
         extra = f" ({repeat})" if repeat else ""
         off = " [꺼 둠]" if not self.enabled else ""
+        if self.skip_once and self.enabled:
+            nxt = Event(kind=self.kind, fires_at=self.ring_at())
+            off = f" [이번({self.when_text(now)})만 건너뜀, 다음은 {nxt.when_text(now)}]"
         return f"{text}: {self.when_text(now)}{extra}{off}"
 
 
@@ -133,6 +143,7 @@ class Scheduler:
                 self._events.append(e)
             elif e.repeat != "none" and e.hhmm:
                 e.fires_at = next_occurrence(e.hhmm, e.repeat, now)  # 반복은 다음 회차로
+                e.skip_once = False  # 건너뛰려던 회차는 이미 지나갔다
                 self._events.append(e)
             elif e.kind in ("alarm", "reminder") and now - e.fires_at <= LATE_GRACE_S:
                 e.fires_at = now + 5  # 조금 늦었지만 지금 울린다
@@ -209,6 +220,17 @@ class Scheduler:
             log.info("예약 %s: %s", "켬" if enabled else "끔", hit.describe())
         return hit
 
+    def set_skip(self, event_id: str, skip: bool) -> Event | None:
+        """반복 알람의 다가오는 한 번만 건너뛰기(또는 취소). 반복이 아니면 None."""
+        with self._cond:
+            hit = next((e for e in self._events if e.id == event_id), None)
+            if hit is None or hit.repeat == "none" or not hit.hhmm:
+                return None
+            hit.skip_once = skip
+            self._save()
+        log.info("예약 %s: %s", "이번만 건너뜀" if skip else "건너뛰기 취소", hit.describe())
+        return hit
+
     def get(self, event_id: str) -> Event | None:
         with self._cond:
             return next((e for e in self._events if e.id == event_id), None)
@@ -233,9 +255,11 @@ class Scheduler:
                     return
                 now = time.time()
                 due = [e for e in self._events if e.fires_at <= now]
+                skipped = {e.id for e in due if e.skip_once}
                 for e in due:
                     if e.repeat != "none" and e.hhmm:
                         e.fires_at = next_occurrence(e.hhmm, e.repeat, now + 1)
+                        e.skip_once = False
                     else:
                         self._events.remove(e)
                 if due:
@@ -246,6 +270,9 @@ class Scheduler:
                     self._cond.wait(timeout=max(0.05, min(nxt - now, 30.0)))
                     continue
             for e in sorted(due, key=lambda e: e.fires_at):
+                if e.id in skipped:
+                    log.info("이번 한 번은 건너뛰기로 해서 울리지 않습니다: %s", e.describe())
+                    continue
                 if not e.enabled:
                     log.info("꺼 둔 예약이라 울리지 않습니다: %s", e.describe())
                     continue
